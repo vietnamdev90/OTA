@@ -227,9 +227,7 @@ func TestLogicalProtection(t *testing.T) {
 	}
 }
 
-func TestMetadataChecksums(t *testing.T) {
-	const firstSector = 32
-	const superSize = 2 << 20
+func metadataFixture(name string, firstSector, extentStart, superSize uint64) []byte {
 	header := make([]byte, 128)
 	little.PutUint32(header[:4], 0x414c5030)
 	little.PutUint16(header[4:6], 10)
@@ -243,10 +241,10 @@ func TestMetadataChecksums(t *testing.T) {
 		little.PutUint32(descriptor[8:12], entry.size)
 		table = append(table, make([]byte, entry.size*entry.count)...)
 	}
-	copy(table, "system_b")
+	copy(table, name)
 	little.PutUint32(table[44:48], 1)
 	little.PutUint64(table[52:60], 16)
-	little.PutUint64(table[64:72], firstSector)
+	little.PutUint64(table[64:72], extentStart)
 	disk := table[52+24+48:]
 	little.PutUint64(disk[:8], firstSector)
 	little.PutUint64(disk[16:24], superSize)
@@ -257,13 +255,19 @@ func TestMetadataChecksums(t *testing.T) {
 	headerHash := sha256.Sum256(header)
 	copy(header[12:44], headerHash[:])
 
-	bytes := append(header, table...)
-	lp, err := parseLP(bytes, firstSector, superSize)
+	return append(header, table...)
+}
+
+func TestMetadataChecksums(t *testing.T) {
+	const firstSector = 32
+	const superSize = 2 << 20
+	data := metadataFixture("system_b", firstSector, firstSector, superSize)
+	lp, err := parseLP(data, firstSector, superSize)
 	if err != nil || lp.Partitions["system_b"].Extents[0] != (linearExtent{firstSector, 16}) {
 		t.Fatalf("valid metadata rejected: %v", err)
 	}
-	bytes[len(bytes)-1] ^= 1
-	if _, err := parseLP(bytes, firstSector, superSize); err == nil {
+	data[len(data)-1] ^= 1
+	if _, err := parseLP(data, firstSector, superSize); err == nil {
 		t.Fatal("invalid table checksum accepted")
 	}
 }
@@ -294,7 +298,7 @@ func TestCopyTreeKeepsMetadataAndOnlyRemovesSelectedAPK(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := copyTree(src, dst, map[string]bool{base + "Remove.apk": true}, nil); err != nil {
+	if err := copyTree(src, dst, map[string]bool{base + "Remove.apk": true}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, base+"Remove.apk")); !errors.Is(err, os.ErrNotExist) {

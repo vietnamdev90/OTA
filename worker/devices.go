@@ -22,7 +22,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const sectorSize = 512
+const (
+	sectorSize          = 512
+	superGeometryRegion = 4096
+	superMetadataOffset = 3 * superGeometryRegion
+)
 
 var little = binary.LittleEndian
 
@@ -135,33 +139,54 @@ func checksum(data []byte, offset int) bool {
 	return bytes.Equal(sum[:], expected)
 }
 
-func metadata(device io.ReaderAt, slot string, deviceBytes int64) (lpTable, error) {
+func readSuperGeometry(device io.ReaderAt) (metadataSize, metadataSlots int64, err error) {
 	var geometry [52]byte
-	var maxSize, slots uint32
-	for _, offset := range []int64{4096, 8192} {
+	var causes error
+	for _, offset := range []int64{superGeometryRegion, 2 * superGeometryRegion} {
 		if _, err := device.ReadAt(geometry[:], offset); err != nil {
+			causes = errors.Join(causes, fmt.Errorf("đọc tại offset %d: %w", offset, err))
 			continue
 		}
-		if little.Uint32(geometry[:4]) == 0x616c4467 && little.Uint32(geometry[4:8]) == 52 && checksum(geometry[:], 8) {
-			maxSize = little.Uint32(geometry[40:44])
-			slots = little.Uint32(geometry[44:48])
-			break
+		if little.Uint32(geometry[:4]) != 0x616c4467 || little.Uint32(geometry[4:8]) != uint32(len(geometry)) {
+			causes = errors.Join(causes, fmt.Errorf("header geometry lỗi tại offset %d", offset))
+			continue
 		}
+		if !checksum(geometry[:], 8) {
+			causes = errors.Join(causes, fmt.Errorf("SHA-256 geometry không khớp tại offset %d", offset))
+			continue
+		}
+		return int64(little.Uint32(geometry[40:44])), int64(little.Uint32(geometry[44:48])), nil
 	}
-	if slots != 2 || maxSize < 512 || maxSize > 4<<20 || maxSize%512 != 0 {
-		return lpTable{}, errors.New("Geometry super A/B không hợp lệ")
+	return 0, 0, fmt.Errorf("Không đọc được geometry phân vùng super: %w", causes)
+}
+
+func metadata(device io.ReaderAt, slot string, deviceBytes int64) (lpTable, error) {
+	maxSize, slots, err := readSuperGeometry(device)
+	if err != nil {
+		return lpTable{}, err
 	}
-	metadataEnd := int64(12288 + maxSize*slots*2)
+	// An Android A/B super can reserve a third metadata slot. Boot slots A and B still use indices 0 and 1.
+	if slots < 2 {
+		return lpTable{}, fmt.Errorf("Super chỉ có %d slot metadata, cần tối thiểu 2 cho A/B", slots)
+	}
+	if maxSize < sectorSize || maxSize > 4<<20 || maxSize%sectorSize != 0 {
+		return lpTable{}, fmt.Errorf("Kích thước mỗi slot metadata super không được hỗ trợ: %d byte", maxSize)
+	}
+	metadataEnd := superMetadataOffset + maxSize*slots*2
 	if metadataEnd > deviceBytes {
-		return lpTable{}, errors.New("Metadata vượt kích thước super")
+		return lpTable{}, fmt.Errorf("%d slot metadata vượt dung lượng super (%d > %d byte)", slots, metadataEnd, deviceBytes)
 	}
-	index := int64(0)
-	if slot == "b" {
+	var index int64
+	switch slot {
+	case "a":
+	case "b":
 		index = 1
+	default:
+		return lpTable{}, fmt.Errorf("Slot khởi động không hợp lệ: %q", slot)
 	}
 	content := make([]byte, maxSize)
 	var causes error
-	for _, start := range []int64{12288 + index*int64(maxSize), 12288 + (int64(slots)+index)*int64(maxSize)} {
+	for _, start := range []int64{superMetadataOffset + index*maxSize, superMetadataOffset + (slots+index)*maxSize} {
 		if _, err := device.ReadAt(content, start); err != nil {
 			causes = errors.Join(causes, err)
 			continue

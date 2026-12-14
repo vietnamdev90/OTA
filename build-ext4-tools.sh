@@ -20,4 +20,7 @@ LDFLAGS="-static -Wl,-z,max-page-size=16384,-z,common-page-size=16384" \
 make -j"${JOBS:-4}"
 install -m 755 misc/mke2fs "$EXT4_TOOLS/mke2fs"
 install -m 755 e2fsck/e2fsck "$EXT4_TOOLS/e2fsck"
-"$CROSS_HOST-strip" "$EXT4_TOOLS/mke2fs" "$EXT4_TOOLS/e2fsck"
+"$CROSS_HOST-gcc" -O2 -Wall -Wextra -Ilib -I"$EXT_BUILD/e2fsprogs-1.47.3/lib" \
+    -static -Wl,-z,max-page-size=16384,-z,common-page-size=16384 \
+    "$ROOT/native/selinuxlabel.c" lib/ext2fs/libext2fs.a lib/et/libcom_err.a -o "$EXT4_TOOLS/selinuxlabel"
+"$CROSS_HOST-strip" "$EXT4_TOOLS/mke2fs" "$EXT4_TOOLS/e2fsck" "$EXT4_TOOLS/selinuxlabel"

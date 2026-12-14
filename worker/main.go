@@ -64,7 +64,7 @@ func run(args []string) error {
 	switch args[0] {
 	case "unpack-fd", "validate-xml":
 		expected = 3
-	case "open-xml":
+	case "open-xml", "check-apk":
 		expected = 4
 	}
 	if len(args) != expected {
@@ -98,12 +98,15 @@ func run(args []string) error {
 		return openXML(work, args[2], args[3])
 	case "validate-xml":
 		return validateXMLDraft(work, args[2])
+	case "check-apk":
+		_, err := checkedAPK(work, args[2], args[3])
+		return err
 	case "build":
 		return build(work)
 	case "flash":
 		return flash(work)
 	case "clean":
-		for _, name := range []string{"ota.zip", "ota.zip.part", "payload.bin", "raw", "rebuilt", "mounts", "selection.json", "xml-edits", "xml-draft", "plan.json", "plan.json.part", "flash.json", "flash.json.part"} {
+		for _, name := range []string{"ota.zip", "ota.zip.part", "payload.bin", "raw", "rebuilt", "mounts", "selection.json", "added-apks", "apk-additions.json", "apk-additions.json.bak", "apk-additions.json.new", "xml-edits", "xml-draft", "plan.json", "plan.json.part", "flash.json", "flash.json.part"} {
 			if err := os.RemoveAll(filepath.Join(work, name)); err != nil {
 				return err
 			}

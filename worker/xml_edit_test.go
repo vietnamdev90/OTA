@@ -74,7 +74,7 @@ func TestApplySavedXMLAndAPKRemovalsTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(source, destination, map[string]bool{"app/Remove/Remove.apk": true}, edits["system"]); err != nil {
+	if err := copyTree(source, destination, map[string]bool{"app/Remove/Remove.apk": true}, edits["system"], nil); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(destination, path))
@@ -99,7 +99,7 @@ func TestApplySavedXMLAndAPKRemovalsTogether(t *testing.T) {
 		t.Fatalf("selected APK still exists: %v", err)
 	}
 	edits["system"]["etc/extension/missing.xml"] = edits["system"][path]
-	if err := copyTree(source, t.TempDir(), nil, edits["system"]); err == nil {
+	if err := copyTree(source, t.TempDir(), nil, edits["system"], nil); err == nil {
 		t.Fatal("stale XML edit silently omitted")
 	}
 }

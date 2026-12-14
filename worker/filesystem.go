@@ -145,6 +145,7 @@ func inspect(work string) error {
 		}
 	}
 	apks := make([]apk, 0)
+	folders := make([]apk, 0)
 	mounts := filepath.Join(work, "mounts")
 	if len(names) > 0 {
 		if err := mountNamespace(); err != nil {
@@ -161,34 +162,17 @@ func inspect(work string) error {
 		}
 		dir := filepath.Join(mounts, name)
 		err = withImage(image, dir, kind, true, func() error {
-			return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if apkEntry(entry) && strings.EqualFold(filepath.Ext(path), ".apk") {
-					rel, err := filepath.Rel(dir, path)
-					if err != nil {
-						return err
-					}
-					if underApp(rel) {
-						apks = append(apks, apk{name, rel})
-					}
-				}
-				return nil
-			})
+			found, targets, err := scanAPKs(dir, name)
+			apks = append(apks, found...)
+			folders = append(folders, targets...)
+			return err
 		})
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	emit("review", map[string]any{"apks": apks, "partitions": names, "image_count": len(raw)})
+	emit("review", map[string]any{"apks": apks, "apk_targets": folders, "partitions": names, "image_count": len(raw)})
 	return nil
-}
-
-func underApp(rel string) bool {
-	return !filepath.IsAbs(rel) && filepath.Clean(rel) == rel && !strings.HasPrefix(rel, "../") &&
-		!strings.ContainsAny(rel, "\x00\n\r") &&
-		slices.ContainsFunc(strings.Split(filepath.Dir(rel), "/"), func(dir string) bool { return dir == "app" || dir == "priv-app" })
 }
 
 func apkEntry(entry fs.DirEntry) bool {
@@ -206,7 +190,7 @@ func build(work string) error {
 	}
 	byPartition := make(map[string]map[string]bool)
 	for _, item := range removals {
-		if raw[item.Partition] == 0 || !slices.Contains(partitions, item.Partition) || !underApp(item.Path) || !strings.EqualFold(filepath.Ext(item.Path), ".apk") {
+		if raw[item.Partition] == 0 || !slices.Contains(partitions, item.Partition) || !underApp(item.Path) || !isAPK(item.Path) {
 			return fmt.Errorf("Đường dẫn APK không hợp lệ: %q", item.Path)
 		}
 		if byPartition[item.Partition] == nil {
@@ -215,6 +199,10 @@ func build(work string) error {
 		byPartition[item.Partition][item.Path] = true
 	}
 	xmlChanges, err := readXMLChanges(work, raw)
+	if err != nil {
+		return err
+	}
+	added, packages, err := readAPKAdditions(work, raw)
 	if err != nil {
 		return err
 	}
@@ -245,7 +233,7 @@ func build(work string) error {
 		image := &p.Images[i]
 		if image.Rebuilt {
 			progress(fmt.Sprintf("Tạo EXT4 %d/%d · %s", i+1, len(p.Images), image.Name))
-			if err := buildImage(work, *image, byPartition[image.Name], xmlChanges[image.Name]); err != nil {
+			if err := buildImage(work, *image, byPartition[image.Name], xmlChanges[image.Name], added[image.Name], packages); err != nil {
 				return fmt.Errorf("%s: %w", image.Name, err)
 			}
 		} else {
@@ -263,7 +251,7 @@ func build(work string) error {
 	return nil
 }
 
-func buildImage(work string, t target, skip map[string]bool, xmlChanges map[string]string) error {
+func buildImage(work string, t target, skip map[string]bool, xmlChanges map[string]string, added []apkAddition, packages map[string]bool) error {
 	in := filepath.Join(work, "raw", t.Name+".img")
 	out := filepath.Join(work, "rebuilt", t.Name+".img")
 	temp := out + ".part"
@@ -282,6 +270,11 @@ func buildImage(work string, t target, skip map[string]bool, xmlChanges map[stri
 	if err := errors.Join(file.Truncate(t.Bytes), file.Close()); err != nil {
 		return err
 	}
+	labels, err := newSELinuxJournal(filepath.Dir(temp))
+	if err != nil {
+		return err
+	}
+	defer labels.close()
 	mounts := filepath.Join(work, "mounts")
 	source := filepath.Join(mounts, t.Name)
 	destination := filepath.Join(mounts, t.Name+".ext4")
@@ -301,10 +294,10 @@ func buildImage(work string, t target, skip map[string]bool, xmlChanges map[stri
 					return fmt.Errorf("Mục APK không phải tệp hoặc symlink: %s", rel)
 				}
 				matched++
-			} else {
-				inodes++
+				return nil
 			}
-			return nil
+			inodes++
+			return checkAPKConflict(path, rel, entry, packages)
 		})
 		if err != nil {
 			return err
@@ -312,6 +305,7 @@ func buildImage(work string, t target, skip map[string]bool, xmlChanges map[stri
 		if matched != len(skip) {
 			return errors.New("Danh sách APK đã chọn không còn khớp ảnh")
 		}
+		inodes += 2 * len(added)
 		if t.Bytes%4096 != 0 || t.Bytes < 4<<20 {
 			return errors.New("Dung lượng đích không phù hợp EXT4 4 KiB")
 		}
@@ -322,10 +316,23 @@ func buildImage(work string, t target, skip map[string]bool, xmlChanges map[stri
 			if err := os.Remove(filepath.Join(destination, "lost+found")); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-			return copyTree(source, destination, skip, xmlChanges)
+			if err := copyTree(source, destination, skip, xmlChanges, labels); err != nil {
+				return err
+			}
+			for _, item := range added {
+				progress("Thêm APK · " + t.Name + "/" + item.Package)
+				if err := addAPKToTree(source, destination, item, labels); err != nil {
+					return fmt.Errorf("%s: %w", item.Package, err)
+				}
+			}
+			return nil
 		})
 	})
 	if err != nil {
+		return err
+	}
+	progress("Ghi và xác minh nhãn SELinux · " + t.Name)
+	if err := labels.apply(temp); err != nil {
 		return err
 	}
 	if err := extTool("e2fsck", "-f", "-n", temp); err != nil {
@@ -348,12 +355,17 @@ func formatImage(path string, inodes int) error {
 }
 
 func extTool(name string, args ...string) error {
+	return extToolInput(name, nil, args...)
+}
+
+func extToolInput(name string, input io.Reader, args ...string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	tool := filepath.Join(filepath.Dir(self), "lib"+name+".so")
 	cmd := exec.Command(tool, args...)
+	cmd.Stdin = input
 	cmd.Env = append(os.Environ(), "MKE2FS_CONFIG=/dev/null", "LC_ALL=C")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -367,7 +379,7 @@ type copyEntry struct {
 	stat                unix.Stat_t
 }
 
-func copyTree(source, destination string, skip map[string]bool, xmlChanges map[string]string) error {
+func copyTree(source, destination string, skip map[string]bool, xmlChanges map[string]string, labels *selinuxJournal) error {
 	var dirs []copyEntry
 	links := make(map[uint64]string)
 	buffer := make([]byte, 1<<20)
@@ -392,7 +404,7 @@ func copyTree(source, destination string, skip map[string]bool, xmlChanges map[s
 				return fmt.Errorf("%s: %w", rel, err)
 			}
 			changed++
-			return copyMetadata(item)
+			return copyMetadata(item, labels)
 		}
 		switch item.stat.Mode & unix.S_IFMT {
 		case unix.S_IFDIR:
@@ -428,7 +440,7 @@ func copyTree(source, destination string, skip map[string]bool, xmlChanges map[s
 		default:
 			return fmt.Errorf("Kiểu tệp chưa hỗ trợ: %s", rel)
 		}
-		return copyMetadata(item)
+		return copyMetadata(item, labels)
 	})
 	if err != nil {
 		return err
@@ -437,7 +449,7 @@ func copyTree(source, destination string, skip map[string]bool, xmlChanges map[s
 		return errors.New("Danh sách XML đã lưu không còn khớp ảnh nguồn")
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
-		if err := copyMetadata(dirs[i]); err != nil {
+		if err := copyMetadata(dirs[i], labels); err != nil {
 			return err
 		}
 	}
@@ -485,7 +497,7 @@ func copyFile(item copyEntry, buffer []byte) (err error) {
 	return nil
 }
 
-func copyMetadata(item copyEntry) error {
+func copyMetadata(item copyEntry, labels *selinuxJournal) error {
 	if err := os.Lchown(item.destination, int(item.stat.Uid), int(item.stat.Gid)); err != nil {
 		return err
 	}
@@ -494,13 +506,13 @@ func copyMetadata(item copyEntry) error {
 			return err
 		}
 	}
-	if err := copyXattrs(item.source, item.destination); err != nil {
+	if err := copyXattrs(item.source, item.destination, labels); err != nil {
 		return fmt.Errorf("%s: %w", item.source, err)
 	}
 	return unix.UtimesNanoAt(unix.AT_FDCWD, item.destination, []unix.Timespec{item.stat.Atim, item.stat.Mtim}, unix.AT_SYMLINK_NOFOLLOW)
 }
 
-func copyXattrs(source, destination string) error {
+func copyXattrs(source, destination string, labels *selinuxJournal) error {
 	list := func(path string) (string, error) {
 		size, err := unix.Llistxattr(path, nil)
 		if err != nil || size == 0 {
@@ -514,6 +526,7 @@ func copyXattrs(source, destination string) error {
 	if err != nil {
 		return err
 	}
+	var label []byte
 	for _, name := range strings.Split(strings.TrimSuffix(src, "\x00"), "\x00") {
 		if name == "" {
 			continue
@@ -529,9 +542,16 @@ func copyXattrs(source, destination string) error {
 				return fmt.Errorf("Không đọc được xattr %s: %v", name, err)
 			}
 		}
+		if labels != nil && name == selinuxAttribute {
+			label = data
+			continue
+		}
 		if err := unix.Lsetxattr(destination, name, data, 0); err != nil {
 			return fmt.Errorf("Không giữ được xattr %s: %w", name, err)
 		}
+	}
+	if labels != nil {
+		return labels.record(destination, label)
 	}
 	return nil
 }

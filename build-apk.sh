@@ -5,7 +5,7 @@ ROOT=$PWD
 
 : "${ANDROID_JAR:?Đặt ANDROID_JAR tới platforms/android-35/android.jar}"
 : "${ANDROID_BUILD_TOOLS:?Đặt ANDROID_BUILD_TOOLS tới Android SDK Build Tools 35}"
-: "${EXT4_TOOLS:?Đặt EXT4_TOOLS tới thư mục chứa mke2fs và e2fsck ARM64 tĩnh}"
+: "${EXT4_TOOLS:?Đặt EXT4_TOOLS tới thư mục công cụ ARM64 từ build-ext4-tools.sh}"
 
 JAVAC=${JAVAC:-javac}
 GO=${GO:-go}
@@ -42,6 +42,7 @@ CC="$ARM64_CC" XZ_BUILD="$XZ_BUILD" ./build-xz.sh
 )
 install -m 755 "$EXT4_TOOLS/mke2fs" "$STAGE/lib/arm64-v8a/libmke2fs.so"
 install -m 755 "$EXT4_TOOLS/e2fsck" "$STAGE/lib/arm64-v8a/libe2fsck.so"
+install -m 755 "$EXT4_TOOLS/selinuxlabel" "$STAGE/lib/arm64-v8a/libselinuxlabel.so"
 (
     cd "$STAGE"
     zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/*.so

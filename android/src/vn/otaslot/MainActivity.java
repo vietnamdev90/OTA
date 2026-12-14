@@ -36,6 +36,7 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     private static final int PICK_ZIP = 101;
+    private static final int PICK_APK = 102;
     private static final int PAGE_SIZE = 25;
     private static final int BG = Color.rgb(13, 19, 27);
     private static final int SURFACE = Color.rgb(22, 32, 43);
@@ -52,6 +53,7 @@ public final class MainActivity extends Activity {
     private TextView selectedCount;
     private String query = "";
     private int page;
+    private JSONObject pendingApkTarget;
     private String xmlQuery = "";
     private int xmlPage;
     private LinearLayout xmlRows;
@@ -65,6 +67,10 @@ public final class MainActivity extends Activity {
         if (saved != null) {
             query = saved.getString("query", "");
             page = saved.getInt("page", 0);
+            String apkTarget = saved.getString("apk_target");
+            if (apkTarget != null) {
+                try { pendingApkTarget = new JSONObject(apkTarget); } catch (org.json.JSONException ignored) {}
+            }
             xmlQuery = saved.getString("xml_query", "");
             xmlPage = saved.getInt("xml_page", 0);
         }
@@ -87,6 +93,7 @@ public final class MainActivity extends Activity {
         captureXmlDraft();
         out.putString("query", query);
         out.putInt("page", page);
+        if (pendingApkTarget != null) out.putString("apk_target", pendingApkTarget.toString());
         out.putString("xml_query", xmlQuery);
         out.putInt("xml_page", xmlPage);
         super.onSaveInstanceState(out);
@@ -196,8 +203,19 @@ public final class MainActivity extends Activity {
             addReset();
             return;
         }
-        title("Chọn APK cần gỡ", "Đánh dấu APK cần xóa khỏi ảnh. Các APK còn lại được giữ.");
+        title("Chọn APK", "Đánh dấu APK cần gỡ trong app, priv-app và del-app.");
         add(body, fileCard(session.filename, scope + session.partitions.length() + " phân vùng quét · " + session.apks.length() + " APK"), 16);
+        if (session.apkTargets == null) {
+            add(body, button("Quét lại APK", true, () -> job("inspect", null, null, null)), 16);
+            addReset();
+            return;
+        }
+
+        if (session.apkTargets.length() > 0) {
+            add(body, button("Thêm APK", false, this::chooseApkTarget), 13);
+        }
+        showAddedApks();
+        add(body, button("Tiếp tục đến XML", true, this::enterXml), 13);
 
         add(body, searchField("Tìm theo tên APK hoặc phân vùng", query, text -> {
             query = text;
@@ -209,7 +227,6 @@ public final class MainActivity extends Activity {
         add(body, selectedCount, 12);
         apkRows = column();
         add(body, apkRows, 9);
-        add(body, button("Tiếp tục đến XML", true, this::enterXml), 16);
         addReset();
         renderRows();
     }
@@ -220,7 +237,7 @@ public final class MainActivity extends Activity {
         int pages = Math.max(1, (filtered.size() + PAGE_SIZE - 1) / PAGE_SIZE);
         page = Math.min(page, pages - 1);
         if (filtered.isEmpty()) {
-            add(apkRows, label(session.apks.length() == 0 ? "Không tìm thấy APK trong app hoặc priv-app." : "Không có APK khớp tìm kiếm.", 14, MUTED, false), 7);
+            add(apkRows, label(session.apks.length() == 0 ? "Không tìm thấy APK trong app, priv-app hoặc del-app." : "Không có APK khớp tìm kiếm.", 14, MUTED, false), 7);
         }
         for (int i = page * PAGE_SIZE; i < Math.min(filtered.size(), (page + 1) * PAGE_SIZE); i++) {
             JSONObject item = filtered.get(i);
@@ -257,6 +274,48 @@ public final class MainActivity extends Activity {
         selectedCount.setText(session.selected.size() + " APK chọn gỡ");
     }
 
+    private void showAddedApks() {
+        JSONArray added = session.addedApks;
+        if (added.length() == 0) return;
+        LinearLayout summary = card();
+        add(summary, label(added.length() + " APK sẽ thêm", 15, ACCENT, true), 0);
+        for (int i = 0; i < added.length(); i++) {
+            JSONObject item = added.optJSONObject(i);
+            if (item == null) continue;
+            String name = item.optString("name", "APK");
+            String packageName = item.optString("package");
+            LinearLayout entry = row();
+            LinearLayout detail = column();
+            add(detail, label(name, 14, TEXT, true), 0);
+            add(detail, label(Session.key(item) + "/" + packageName + "/" + packageName + ".apk", 12, MUTED, false), 3);
+            entry.addView(detail, new LinearLayout.LayoutParams(0, -2, 1));
+            Button remove = button("Bỏ", false, () -> new AlertDialog.Builder(this)
+                .setTitle("Bỏ APK đã chọn thêm?").setMessage(name)
+                .setNegativeButton("Hủy", null)
+                .setPositiveButton("Bỏ", (dialog, which) -> job("remove-added-apk", null, null, item.optString("id")))
+                .show());
+            entry.addView(remove);
+            add(summary, entry, 8);
+        }
+        add(body, summary, 9);
+    }
+
+    private void chooseApkTarget() {
+        JSONArray targets = session.apkTargets;
+        if (targets == null || targets.length() == 0) return;
+        List<JSONObject> folders = matchingItems(targets, "");
+        String[] entries = new String[folders.size()];
+        for (int i = 0; i < folders.size(); i++) entries[i] = Session.key(folders.get(i));
+        new AlertDialog.Builder(this)
+            .setTitle("Thư mục đích cho APK")
+            .setItems(entries, (dialog, index) -> {
+                pendingApkTarget = folders.get(index);
+                pickDocument(PICK_APK, "application/vnd.android.package-archive", "application/octet-stream");
+            })
+            .setNegativeButton("Hủy", null)
+            .show();
+    }
+
     private void enterXml() {
         if (session.xmlFiles == null) job("inspect-xml", null, null, null);
         else changeStage("xml");
@@ -279,9 +338,11 @@ public final class MainActivity extends Activity {
         JSONArray files = session.xmlFiles;
         int count = files == null ? 0 : files.length();
         title("Chỉnh file XML", "Chọn tệp trong etc/config hoặc etc/extension để chỉnh sửa.");
-        add(body, label(count + " tệp XML · " + session.selected.size() + " APK chọn gỡ", 13, MUTED, true), 13);
+        String apkSummary = session.selected.size() + " APK chọn gỡ";
+        if (session.addedApks.length() > 0) apkSummary += " · " + session.addedApks.length() + " APK sẽ thêm";
+        add(body, label(count + " tệp XML · " + apkSummary, 13, MUTED, true), 13);
         add(body, button("Tạo ảnh EXT4", true, () -> job("build", null, null, session.removals().toString())), 15);
-        add(body, button("Quay lại chọn APK", false, () -> changeStage("review")), 7);
+        add(body, button("Quay lại chọn APK", false, this::returnToApks), 7);
         if (count == 0) {
             add(body, label("Không tìm thấy tệp XML trong hai thư mục này.", 14, MUTED, false), 16);
         } else {
@@ -442,8 +503,13 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (session.editor != null && !session.busy) leaveXmlEditor();
-        else if ("xml".equals(session.stage) && !session.busy) changeStage("review");
+        else if ("xml".equals(session.stage) && !session.busy) returnToApks();
         else super.onBackPressed();
+    }
+
+    private void returnToApks() {
+        if (session.apkTargets == null) job("inspect", null, null, null);
+        else changeStage("review");
     }
 
     private void showPlan(boolean done) {
@@ -513,23 +579,31 @@ public final class MainActivity extends Activity {
     }
 
     private void pickZip() {
+        pickDocument(PICK_ZIP, "application/zip", "application/x-zip-compressed", "application/octet-stream");
+    }
+
+    private void pickDocument(int request, String... mimeTypes) {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         pick.setType("*/*");
         pick.addCategory(Intent.CATEGORY_OPENABLE);
-        pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        pick.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
         pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(pick, PICK_ZIP);
+        startActivityForResult(pick, request);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_ZIP || result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request != PICK_ZIP && request != PICK_APK) return;
+        JSONObject target = pendingApkTarget;
+        if (request == PICK_APK) pendingApkTarget = null;
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        String displayName = "OTA.zip";
+        String displayName = request == PICK_ZIP ? "OTA.zip" : null;
         try (Cursor cursor = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) displayName = cursor.getString(0);
         }
-        job("import", uri, displayName, null);
+        if (request == PICK_ZIP) job("import", uri, displayName, null);
+        else if (target != null) job("add-apk", uri, displayName, target.toString());
     }
 
     private void job(String action, Uri uri, String name, String selection) {

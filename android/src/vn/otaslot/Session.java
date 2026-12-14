@@ -47,6 +47,8 @@ final class Session {
     volatile String error = "";
     volatile boolean busy;
     volatile JSONArray apks = new JSONArray();
+    volatile JSONArray apkTargets;
+    volatile JSONArray addedApks = new JSONArray();
     volatile JSONArray partitions = new JSONArray();
     volatile JSONArray xmlFiles;
     volatile XmlDraft editor;
@@ -68,6 +70,9 @@ final class Session {
             stage = state.getString("stage");
             filename = state.optString("filename");
             apks = state.getJSONArray("apks");
+            apkTargets = state.optJSONArray("apk_targets");
+            JSONArray additions = state.optJSONArray("added_apks");
+            if (additions != null) addedApks = additions;
             partitions = state.getJSONArray("partitions");
             xmlFiles = state.optJSONArray("xml_files");
             plan = state.getJSONObject("plan");
@@ -100,6 +105,8 @@ final class Session {
         state.put("stage", stage);
         state.put("filename", filename);
         state.put("apks", apks);
+        state.put("apk_targets", apkTargets);
+        state.put("added_apks", addedApks);
         state.put("partitions", partitions);
         state.put("xml_files", xmlFiles);
         state.put("plan", plan);
