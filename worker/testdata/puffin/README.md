@@ -1,0 +1,1 @@
+AOSP Puffin BSDIFF test vectors `kDeflatesSample1`, `kDeflatesSample2`, and `kPatch1To2` from `src/unittest_common.cc` and `src/patching_unittest.cc`. The upstream BSD license is included at `../../puffcodec/upstream/LICENSE`.
