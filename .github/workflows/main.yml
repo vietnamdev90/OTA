@@ -1,0 +1,81 @@
+name: Build OTA Slot APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    env:
+      BOOTLIN_TOOLCHAIN: aarch64--musl--stable-2025.08-1
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: worker/go.mod
+          cache-dependency-path: worker/go.sum
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Bootlin ARM64 musl toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: /tmp/toolchain
+          key: bootlin-${{ env.BOOTLIN_TOOLCHAIN }}
+
+      - name: Download Bootlin ARM64 musl toolchain
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/toolchain
+          curl -fL "https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/${BOOTLIN_TOOLCHAIN}.tar.xz" \
+            -o /tmp/toolchain.tar.xz
+          tar -xJf /tmp/toolchain.tar.xz -C /tmp/toolchain --strip-components=1
+          rm -f /tmp/toolchain.tar.xz
+
+      - name: Add toolchain to PATH
+        run: echo "/tmp/toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK 35 & Build Tools 35.0.0
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Run worker unit tests
+        working-directory: worker
+        run: go test -buildvcs=false ./...
+
+      - name: Build static e2fsprogs (mke2fs, e2fsck)
+        run: |
+          chmod +x build-ext4-tools.sh build-xz.sh build-apk.sh
+          JOBS="$(nproc)" ./build-ext4-tools.sh
+
+      - name: Build OTA-Slot.apk
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
+          JOBS="$(nproc)" \
+          ANDROID_JAR="$SDK_ROOT/platforms/android-35/android.jar" \
+          ANDROID_BUILD_TOOLS="$SDK_ROOT/build-tools/35.0.0" \
+          EXT4_TOOLS="$PWD/build/ext4-arm64" \
+          ./build-apk.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OTA-Slot-apk
+          path: build/OTA-Slot.apk
+          if-no-files-found: error
+          
