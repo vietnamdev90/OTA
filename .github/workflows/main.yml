@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BOOTLIN_TOOLCHAIN: aarch64--musl--stable-2025.08-1
+      CGO_CXXFLAGS: -include cstdint
+      CGO_CXXFLAGS_ALLOW: ".*"
 
     steps:
       - name: Checkout source
@@ -22,7 +24,7 @@ jobs:
           cache-dependency-path: worker/go.sum
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
